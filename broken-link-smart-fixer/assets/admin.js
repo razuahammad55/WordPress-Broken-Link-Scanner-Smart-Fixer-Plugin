@@ -18,6 +18,29 @@
     try { const result = await request(button.dataset.action, {id:button.dataset.id || ''}); if (result.message) alert(result.message); location.reload(); }
     catch (err) { message(err.message, true); button.disabled = false; }
   });
+  const autoStart = document.getElementById('blsf-auto-start');
+  const autoCancel = document.getElementById('blsf-auto-cancel');
+  const autoProgress = document.getElementById('blsf-auto-progress');
+  let autoRunning = false, cancelRequested = false, jobId = 0;
+  if (autoStart) autoStart.addEventListener('click', async () => {
+    if (!confirm('Automatically update eligible high-confidence links? Changes are backed up, but should be reviewed.')) return;
+    autoStart.disabled = true; cancelRequested = false;
+    try {
+      const initial = await request('auto_start'); jobId = initial.id; autoRunning = true; autoCancel.hidden = false;
+      while (autoRunning) {
+        const state = await request(cancelRequested ? 'auto_cancel' : 'auto_step', {id:jobId});
+        autoProgress.textContent = `${state.processed} of ${state.total} reviewed · ${state.counts.replaced} replaced · ${state.counts.review} need review · ${state.counts.broken} still broken`;
+        if (state.status !== 'running') { autoRunning = false; location.reload(); break; }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    } catch (err) { autoRunning = false; message(err.message + ' You can resume the job.', true); autoStart.disabled = false; }
+  });
+  if (autoCancel) autoCancel.addEventListener('click', async () => {
+    if (!confirm('Cancel the automatic fix? Completed changes remain available in History.')) return;
+    if (autoRunning) { cancelRequested = true; autoProgress.textContent = 'Cancelling after the current step…'; return; }
+    const id = jobId || Number(autoCancel.dataset.job || autoStart?.dataset.job || 0); if (!id) return;
+    try { await request('auto_cancel', {id}); location.reload(); } catch (err) { message(err.message, true); }
+  });
   document.addEventListener('submit', async e => {
     if (!e.target.matches('.blsf-replace, #blsf-settings')) return;
     e.preventDefault(); const form = e.target; const fd = new FormData(form); const data = {};

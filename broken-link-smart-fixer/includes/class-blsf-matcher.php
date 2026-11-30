@@ -34,4 +34,16 @@ final class BLSF_Matcher {
         if ($score<40) { return null; }
         return array('url'=>$candidate,'score'=>$score,'level'=>$score>=85?'High':($score>=60?'Medium':'Low'),'title_evidence'=>$has_evidence);
     }
+    /** Restrict automatic edits to an unambiguous old/legacy suffix removal on the same origin. */
+    public static function automatic_match($original,$candidate,$score,$threshold) {
+        if (!$candidate || empty($candidate['title_evidence']) || (int)$score < max(85,(int)$threshold)) { return false; }
+        $a=wp_parse_url($original); $b=wp_parse_url($candidate['url']);
+        if (!$a || !$b || empty($a['scheme']) || empty($b['scheme']) || empty($a['host']) || empty($b['host']) || isset($a['query']) || isset($b['query']) || isset($a['fragment']) || isset($b['fragment'])) { return false; }
+        $scheme=strtolower($a['scheme']);
+        if ($scheme!==strtolower($b['scheme']) || strcasecmp($a['host'],$b['host'])!==0 || ($a['port'] ?? ($scheme==='https'?443:80)) != ($b['port'] ?? ($scheme==='https'?443:80))) { return false; }
+        $old=rtrim($a['path'] ?? '', '/'); $new=rtrim($b['path'] ?? '', '/');
+        $stripped=preg_replace('/(?:-old|-legacy|-deprecated|_old)$/i','',$old);
+        return $old!==$stripped && $stripped!=='' && $stripped===$new;
+    }
+
 }

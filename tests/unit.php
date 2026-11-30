@@ -3,6 +3,7 @@
 define('ABSPATH', rtrim(getenv('BLSF_WP_CORE') ?: __DIR__, '/') . '/');
 define('WPINC', 'wp-includes');
 define('BLSF_VERSION', 'test');
+function is_serialized($value) { return is_string($value) && preg_match('/^(?:a|s|O|C|i|d|b):/', $value) === 1; }
 function wp_parse_url($url, $component = -1) { return parse_url($url, $component); }
 function wp_kses_uri_attributes() { return array('href','src'); }
 function esc_url($url) { return htmlspecialchars($url,ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5,'UTF-8',false); }
@@ -18,6 +19,7 @@ foreach (array('class-wp-html-attribute-token.php','class-wp-html-text-replaceme
 require __DIR__ . '/../broken-link-smart-fixer/includes/class-blsf-http.php';
 require __DIR__ . '/../broken-link-smart-fixer/includes/class-blsf-repair.php';
 require __DIR__ . '/../broken-link-smart-fixer/includes/class-blsf-discovery.php';
+require __DIR__ . '/../broken-link-smart-fixer/includes/class-blsf-matcher.php';
 function expect($condition,$message) { if (!$condition) { fwrite(STDERR, "FAIL: $message\n"); exit(1); } echo "PASS: $message\n"; }
 foreach (array('127.0.0.1','10.1.2.3','169.254.169.254','100.64.0.1','192.168.1.1','198.18.0.1','203.0.113.2','::1','fc00::1','::ffff:127.0.0.1','2001:db8::1') as $ip) { expect(!BLSF_HTTP::public_ip($ip),"block $ip"); }
 foreach (array('8.8.8.8','1.1.1.1','2606:4700:4700::1111') as $ip) { expect(BLSF_HTTP::public_ip($ip),"allow public $ip"); }
@@ -66,3 +68,33 @@ expect(!BLSF_HTTP::public_ip('2001:0::1'), 'block IPv6 Teredo special addresses'
 expect(!BLSF_HTTP::public_ip('192.88.99.1'), 'block deprecated 6to4 relay range');
 expect(!BLSF_Discovery::crawlable('https://example.com/outside/','https://example.com/blog/'),'confine crawl to home subdirectory');
 expect(BLSF_Discovery::crawlable('https://example.com/blog/page/','https://example.com/blog/'),'crawl within home subdirectory');
+
+$old='https://example.com/old'; $new='https://example.com/new';
+$count=0; $out=BLSF_Repair::replace_metadata($old,$old,$new,$count);
+expect($count===1 && $out===$new,'repair a complete scalar metadata URL');
+$raw='{"url":"https:\/\/example.com\/old","https://example.com/old":"key must stay", "other":"https://example.com/old-more", "html":"<a href=\"https://example.com/old\">x</a>"}';
+$count=0; $out=BLSF_Repair::replace_metadata($raw,$old,$new,$count); $decoded=json_decode($out,true);
+expect($count===2 && $decoded['url']===$new,'repair escaped Elementor-style JSON URLs');
+expect(isset($decoded[$old]) && $decoded['other']===$old.'-more','preserve JSON keys and URL prefixes');
+expect(str_contains($decoded['html'],'href="'.$new.'"'),'repair exact HTML attributes in JSON values');
+$raw=serialize(array('url'=>$old,'nested'=>array('html'=>'<a href="'.$old.'">x</a>','number'=>42)));
+$count=0; $out=BLSF_Repair::replace_metadata($raw,$old,$new,$count); $decoded=unserialize($out,array('allowed_classes'=>false));
+expect($count===2 && $decoded['url']===$new && $decoded['nested']['number']===42,'repair serialized arrays with valid string lengths');
+$raw=serialize(array('url'=>$old,'object'=>(object)array('url'=>$old)));
+$count=0; $out=BLSF_Repair::replace_metadata($raw,$old,$new,$count);
+expect($count===0 && $out===$raw,'refuse serialized objects');
+$ref=$old; $raw=serialize(array('url'=>&$ref,'again'=>&$ref));
+$count=0; $out=BLSF_Repair::replace_metadata($raw,$old,$new,$count);
+expect($count===0 && $out===$raw,'refuse serialized references');
+$raw='{"broken": <a href="'.$old.'">'; $count=0;
+expect(BLSF_Repair::replace_metadata($raw,$old,$new,$count)===$raw && $count===0,'leave malformed JSON untouched');
+
+$broken='https://example.com/services/web-design-old/';
+$matching='https://example.com/services/web-design/';
+$unrelated='https://example.com/services/roof-repair/';
+$score=BLSF_Matcher::score($broken,$matching,'Web Design Services','Our web design services include website design and development.');
+expect($score!==null && $score['score']>=60,'rank relevant URL with title and content evidence');
+expect(BLSF_Matcher::score($broken,'https://example.com/','Home','Welcome')===null,'never suggest homepage');
+expect(BLSF_Matcher::score($broken,'https://example.com/roof-repair/','Roof Repair','Roofing')===null,'reject unrelated URL tokens');
+$weak=BLSF_Matcher::score($broken,$matching,'','');
+expect($weak!==null && $weak['score']<60,'cap URL-only confidence without title evidence');
